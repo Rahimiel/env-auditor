@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { extractReferences } from '../dist/parsers/source-parser.js';
+import { parseDotenvKeys } from '../dist/parsers/dotenv-parser.js';
+import { compareConfiguration } from '../dist/analyzer/compare.js';
+
+const root = '/repo';
+
+test('extracts static process.env and import.meta.env references and flags dynamic access', () => {
+  const source = [
+    'const a = process.env.DATABASE_URL;',
+    'const b = process.env["API_KEY"];',
+    'const c = import.meta.env.VITE_REGION;',
+    'const key = "DYNAMIC";',
+    'const d = process.env[key];'
+  ].join('\n');
+  const refs = extractReferences(source, '/repo/src/index.ts', root);
+  assert.deepEqual(refs.filter(x => x.access === 'static').map(x => x.name), ['DATABASE_URL', 'API_KEY', 'VITE_REGION']);
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 1);
+  assert.equal(refs[0].file, 'src/index.ts');
+});
+
+
+test('extracts destructured process.env references using source property names', () => {
+  const source = [
+    'const { API_KEY, DATABASE_URL: dbUrl } = process.env;',
+    "const { ['REDIS_URL']: redisUrl } = process.env;",
+    'const { [runtimeKey]: dynamicValue } = process.env;',
+    'const { ...remaining } = process.env;'
+  ].join('\n');
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['API_KEY', 'DATABASE_URL', 'REDIS_URL']
+  );
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 2);
+});
+
+test('does not treat comments or ordinary strings as environment references', () => {
+  const source = [
+    '// process.env.COMMENT_ONLY',
+    'const text = "process.env.STRING_ONLY";',
+    'const actual = process.env.REAL_KEY;'
+  ].join('\n');
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+  assert.deepEqual(refs.filter(x => x.access === 'static').map(x => x.name), ['REAL_KEY']);
+});
+
+test('parses dotenv keys without returning values', () => {
+  const keys = parseDotenvKeys('# comment\nDATABASE_URL=postgres://secret\nexport API_KEY = placeholder\nEMPTY=\ninvalid line');
+  assert.deepEqual(keys, ['API_KEY', 'DATABASE_URL', 'EMPTY']);
+});
+
+test('compares declarations and references with missing errors and unused warnings', () => {
+  const findings = compareConfiguration(['DATABASE_URL', 'OLD_KEY'], [
+    { name: 'DATABASE_URL', file: 'src/db.ts', line: 2, access: 'static' },
+    { name: 'MISSING_KEY', file: 'src/app.ts', line: 4, access: 'static' }
+  ]);
+  assert.equal(findings.length, 2);
+  assert.equal(findings.find(x => x.code === 'ENV001')?.variable, 'MISSING_KEY');
+  assert.equal(findings.find(x => x.code === 'ENV002')?.variable, 'OLD_KEY');
+});
+
+test('reports exact source locations for missing variables', () => {
+  const findings = compareConfiguration([], [
+    { name: 'MISSING_KEY', file: 'src/a.ts', line: 7, access: 'static' },
+    { name: 'MISSING_KEY', file: 'src/b.ts', line: 12, access: 'static' }
+  ]);
+  const finding = findings.find(x => x.code === 'ENV001');
+  assert.deepEqual(finding?.locations, [
+    { file: 'src/a.ts', line: 7 },
+    { file: 'src/b.ts', line: 12 }
+  ]);
+});
+
+test('discovers source files while respecting root and nested gitignore rules', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { discoverSourceFiles } = await import('../dist/scanner/discover-files.js');
+  const rootDir = await mkdtemp(join(tmpdir(), 'env-auditor-'));
+  try {
+    await mkdir(join(rootDir, 'src', 'generated'), { recursive: true });
+    await mkdir(join(rootDir, 'packages', 'api', 'src'), { recursive: true });
+    await mkdir(join(rootDir, 'node_modules', 'dependency'), { recursive: true });
+    await writeFile(join(rootDir, '.gitignore'), 'dist/\n*.generated.ts\n');
+    await writeFile(join(rootDir, 'src', '.gitignore'), 'private.ts\n');
+    await writeFile(join(rootDir, 'packages', 'api', '.gitignore'), 'src/internal.ts\n');
+    for (const file of [
+      'src/app.ts', 'src/private.ts', 'src/generated/client.generated.ts',
+      'packages/api/src/public.ts', 'packages/api/src/internal.ts',
+      'node_modules/dependency/index.js'
+    ]) await writeFile(join(rootDir, file), 'export {};');
+    const files = (await discoverSourceFiles(rootDir)).map(file => file.slice(rootDir.length + 1).replaceAll('\\', '/'));
+    assert.deepEqual(files, ['packages/api/src/public.ts', 'src/app.ts']);
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
