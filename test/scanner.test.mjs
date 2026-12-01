@@ -389,3 +389,89 @@ test('resolves statically known keys through supported TypeScript expression wra
 
   assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
 });
+
+test('resolves computed destructuring keys from immutable constant expressions', () => {
+  const source = [
+    'const directKey = "API_KEY";',
+    'const first = "DATABASE";',
+    'const second = first;',
+    'const aliasKey = second + "_URL";',
+    'const prefix = "REDIS";',
+    'const templateKey = `${prefix}_URL`;',
+    'const { [directKey]: apiKey } = process.env;',
+    'const { [aliasKey]: databaseUrl } = process.env;',
+    'const { [templateKey]: redisUrl } = process.env;'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['API_KEY', 'DATABASE_URL', 'REDIS_URL']
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
+});
+
+test('handles numeric destructuring property names according to supported syntax', () => {
+  const source = [
+    'const { 123: directNumeric } = process.env;',
+    'const { ["456"]: stringNumeric } = process.env;',
+    'const { [789]: computedNumeric } = process.env;'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['123', '456']
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 1);
+});
+
+test('classifies unresolvable computed destructuring keys as dynamic', () => {
+  const source = [
+    'let mutableKey = "API_KEY";',
+    'const { [mutableKey]: mutableValue } = process.env;',
+    'const { [getEnvironmentKey()]: functionValue } = process.env;',
+    'const condition = true;',
+    'const { [condition ? "A_KEY" : "B_KEY"]: conditionalValue } = process.env;'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.equal(refs.filter(x => x.access === 'static').length, 0);
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 3);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'dynamic').map(x => x.line),
+    [2, 3, 5]
+  );
+});
+
+test('resolves computed destructuring keys through process and import meta environment aliases', () => {
+  const source = [
+    'const processEnv = process.env;',
+    'const viteEnv = import.meta.env;',
+    'const processKey = "DATABASE" + "_URL";',
+    'const vitePrefix = "VITE";',
+    'const viteKey = `${vitePrefix}_REGION`;',
+    'const { [processKey]: databaseUrl } = processEnv;',
+    'const { [viteKey]: region } = viteEnv;',
+    'const { [runtimeKey]: dynamicValue } = processEnv;'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['DATABASE_URL', 'VITE_REGION']
+  );
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'dynamic').map(x => x.line),
+    [8]
+  );
+});
