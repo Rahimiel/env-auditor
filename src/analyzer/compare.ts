@@ -1,4 +1,3 @@
-
 import type { Finding, VariableReference } from "../types/index.js";
 
 export function compareConfiguration(
@@ -6,33 +5,18 @@ export function compareConfiguration(
   references: VariableReference[]
 ): Finding[] {
   const declaredSet = new Set(declared);
-  const referencedNames = new Set(
-    references
-      .filter((item) => item.access === "static")
-      .map((item) => item.name)
+
+  const staticReferences = references.filter(
+    (item) => item.access === "static"
   );
 
-  const dynamicReferences = references.filter(
+  const referencedNames = new Set(
+    staticReferences.map((item) => item.name)
+  );
+
+  const hasDynamicReferences = references.some(
     (item) => item.access === "dynamic"
   );
-
-  const dynamicLocations = dynamicReferences
-    .map(({ file, line }) => ({ file, line }))
-    .filter((item, index, all) =>
-      all.findIndex(
-        (candidate) =>
-          candidate.file === item.file && candidate.line === item.line
-      ) === index
-    )
-    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-
-  const uncertainty = dynamicLocations.length > 0
-    ? {
-        code: "DYNAMIC_ENV_ACCESS" as const,
-        message: "Unresolved dynamic environment access may reference this variable.",
-        locations: dynamicLocations
-      }
-    : undefined;
 
   const findings: Finding[] = [];
 
@@ -40,14 +24,14 @@ export function compareConfiguration(
     if (!declaredSet.has(name)) {
       const files = [
         ...new Set(
-          references
-            .filter((item) => item.access === "static" && item.name === name)
+          staticReferences
+            .filter((item) => item.name === name)
             .map((item) => item.file)
         )
       ].sort();
 
-      const locations = references
-        .filter((item) => item.access === "static" && item.name === name)
+      const locations = staticReferences
+        .filter((item) => item.name === name)
         .map(({ file, line }) => ({ file, line }))
         .filter((item, index, all) =>
           all.findIndex(
@@ -68,17 +52,20 @@ export function compareConfiguration(
     }
   }
 
-  for (const name of declared) {
-    if (!referencedNames.has(name)) {
-      findings.push({
-        code: "ENV002",
-        severity: "warning",
-        variable: name,
-        message: "Declared in the example environment file but no static reference was found.",
-        files: [],
-        locations: [],
-        ...(uncertainty ? { uncertainty } : {})
-      });
+  // Dynamic access could reference any declared variable.
+  // Do not report unused-variable warnings when that uncertainty exists.
+  if (!hasDynamicReferences) {
+    for (const name of declared) {
+      if (!referencedNames.has(name)) {
+        findings.push({
+          code: "ENV002",
+          severity: "warning",
+          variable: name,
+          message: "Declared in the example environment file but no static reference was found.",
+          files: [],
+          locations: []
+        });
+      }
     }
   }
 

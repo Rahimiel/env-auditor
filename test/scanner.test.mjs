@@ -1,4 +1,3 @@
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractReferences } from '../dist/parsers/source-parser.js';
@@ -168,69 +167,144 @@ test('discovers source files while respecting root and nested gitignore rules', 
   }
 });
 
-test('propagates dynamic-access uncertainty into unused-variable findings', () => {
-  const findings = compareConfiguration(['OLD_KEY'], [
+test('suppresses all unused-variable warnings when dynamic access exists', () => {
+  const findings = compareConfiguration(
+    ['DATABASE_URL', 'API_KEY', 'REDIS_URL'],
+    [
+      {
+        name: 'DATABASE_URL',
+        file: 'src/db.ts',
+        line: 2,
+        access: 'static'
+      },
+      {
+        name: '<dynamic>',
+        file: 'src/config.ts',
+        line: 8,
+        access: 'dynamic'
+      }
+    ]
+  );
+
+  assert.equal(findings.some(x => x.code === 'ENV002'), false);
+});
+
+test('preserves missing-variable errors when dynamic access exists', () => {
+  const findings = compareConfiguration(
+    ['DATABASE_URL', 'API_KEY'],
+    [
+      {
+        name: 'MISSING_KEY',
+        file: 'src/app.ts',
+        line: 4,
+        access: 'static'
+      },
+      {
+        name: '<dynamic>',
+        file: 'src/config.ts',
+        line: 8,
+        access: 'dynamic'
+      }
+    ]
+  );
+
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, 'ENV001');
+  assert.equal(findings[0].variable, 'MISSING_KEY');
+});
+
+test('continues reporting unused-variable warnings when all accesses are static', () => {
+  const findings = compareConfiguration(
+    ['DATABASE_URL', 'OLD_KEY'],
+    [
+      {
+        name: 'DATABASE_URL',
+        file: 'src/db.ts',
+        line: 2,
+        access: 'static'
+      }
+    ]
+  );
+
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, 'ENV002');
+  assert.equal(findings[0].variable, 'OLD_KEY');
+});
+
+test('does not report unused-variable warnings when only dynamic access exists', () => {
+  const findings = compareConfiguration(
+    ['OLD_KEY'],
+    [
+      {
+        name: '<dynamic>',
+        file: 'src/config.ts',
+        line: 8,
+        access: 'dynamic'
+      }
+    ]
+  );
+
+  assert.deepEqual(findings, []);
+});
+
+test('renders skipped unused-variable checks and dynamic source locations', () => {
+  const references = [
     {
       name: '<dynamic>',
       file: 'src/config.ts',
       line: 8,
       access: 'dynamic'
+    },
+    {
+      name: '<dynamic>',
+      file: 'src/config.ts',
+      line: 8,
+      access: 'dynamic'
+    },
+    {
+      name: '<dynamic>',
+      file: 'src/other.ts',
+      line: 3,
+      access: 'dynamic'
     }
-  ]);
+  ];
 
-  const finding = findings.find(x => x.code === 'ENV002');
-
-  assert.ok(finding);
-  assert.deepEqual(finding.uncertainty, {
-    code: 'DYNAMIC_ENV_ACCESS',
-    message: 'Unresolved dynamic environment access may reference this variable.',
-    locations: [
-      { file: 'src/config.ts', line: 8 }
-    ]
+  const output = formatTerminal({
+    root: '/repo',
+    sourceFilesScanned: 2,
+    exampleFile: '.env.example',
+    declaredVariables: ['OLD_KEY'],
+    references,
+    findings: [],
+    dynamicAccessCount: references.length
   });
+
+  assert.match(output, /No statically verifiable configuration inconsistencies detected/);
+  assert.match(output, /Unused-variable checks \(ENV002\) were skipped/);
+  assert.match(output, /Dynamic access at src\/config\.ts:8/);
+  assert.match(output, /Dynamic access at src\/other\.ts:3/);
+  assert.equal((output.match(/Dynamic access at/g) || []).length, 2);
+  assert.match(output, /3 dynamic environment access\(es\)/);
 });
 
-test('deduplicates dynamic-access uncertainty locations', () => {
-  const findings = compareConfiguration(['OLD_KEY'], [
-    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' },
-    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' },
-    { name: '<dynamic>', file: 'src/other.ts', line: 3, access: 'dynamic' }
-  ]);
-
-  const finding = findings.find(x => x.code === 'ENV002');
-
-  assert.deepEqual(finding?.uncertainty?.locations, [
-    { file: 'src/config.ts', line: 8 },
-    { file: 'src/other.ts', line: 3 }
-  ]);
-});
-
-test('does not attach dynamic uncertainty when all accesses are static', () => {
-  const findings = compareConfiguration(['OLD_KEY'], []);
-
-  const finding = findings.find(x => x.code === 'ENV002');
-
-  assert.ok(finding);
-  assert.equal(finding.uncertainty, undefined);
-});
-
-test('renders dynamic uncertainty and source locations in terminal output', () => {
-  const findings = compareConfiguration(['OLD_KEY'], [
-    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' }
-  ]);
-
+test('renders normal clean output when there are no findings or dynamic accesses', () => {
   const output = formatTerminal({
     root: '/repo',
     sourceFilesScanned: 1,
     exampleFile: '.env.example',
-    declaredVariables: ['OLD_KEY'],
+    declaredVariables: ['DATABASE_URL'],
     references: [
-      { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' }
+      {
+        name: 'DATABASE_URL',
+        file: 'src/db.ts',
+        line: 2,
+        access: 'static'
+      }
     ],
-    findings,
-    dynamicAccessCount: 1
+    findings: [],
+    dynamicAccessCount: 0
   });
 
-  assert.match(output, /Unresolved dynamic environment access/);
-  assert.match(output, /Dynamic access at src\/config\.ts:8/);
+  assert.match(output, /No configuration inconsistencies detected/);
+  assert.doesNotMatch(output, /Unused-variable checks/);
 });

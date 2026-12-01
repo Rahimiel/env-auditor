@@ -1,4 +1,3 @@
-
 export type Severity = "error" | "warning" | "info";
 
 export interface VariableReference {
@@ -15,11 +14,6 @@ export interface Finding {
   message: string;
   files: string[];
   locations: Array<{ file: string; line: number }>;
-  uncertainty?: {
-    code: "DYNAMIC_ENV_ACCESS";
-    message: string;
-    locations: Array<{ file: string; line: number }>;
-  };
 }
 
 export interface ScanResult {

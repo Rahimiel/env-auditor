@@ -1,4 +1,3 @@
-
 import type { ScanResult } from "../types/index.js";
 
 export function formatTerminal(result: ScanResult): string {
@@ -11,7 +10,11 @@ export function formatTerminal(result: ScanResult): string {
   lines.push("");
 
   if (result.findings.length === 0) {
-    lines.push("✓ No configuration inconsistencies detected.");
+    lines.push(
+      result.dynamicAccessCount > 0
+        ? "✓ No statically verifiable configuration inconsistencies detected."
+        : "✓ No configuration inconsistencies detected."
+    );
   } else {
     for (const finding of result.findings) {
       const marker = finding.severity === "error" ? "ERROR" : "WARN ";
@@ -26,22 +29,32 @@ export function formatTerminal(result: ScanResult): string {
       } else if (finding.files.length) {
         lines.push(`  Found in: ${finding.files.join(", ")}`);
       }
-
-      if (finding.uncertainty) {
-        lines.push(`  Uncertainty: ${finding.uncertainty.message}`);
-
-        for (const location of finding.uncertainty.locations) {
-          lines.push(`  Dynamic access at ${location.file}:${location.line}`);
-        }
-      }
     }
   }
 
   if (result.dynamicAccessCount > 0) {
+    const dynamicLocations = result.references
+      .filter((item) => item.access === "dynamic")
+      .map(({ file, line }) => ({ file, line }))
+      .filter((item, index, all) =>
+        all.findIndex(
+          (candidate) =>
+            candidate.file === item.file && candidate.line === item.line
+        ) === index
+      )
+      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+
     lines.push("");
     lines.push(
       `NOTE ${result.dynamicAccessCount} dynamic environment access(es) could not be resolved statically.`
     );
+    lines.push(
+      "NOTE Unused-variable checks (ENV002) were skipped because dynamic access could reference any declared variable."
+    );
+
+    for (const location of dynamicLocations) {
+      lines.push(`  Dynamic access at ${location.file}:${location.line}`);
+    }
   }
 
   const errors = result.findings.filter(
