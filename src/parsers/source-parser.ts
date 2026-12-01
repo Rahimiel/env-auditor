@@ -17,17 +17,6 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
   return current;
 }
 
-function propertyName(node: ts.Expression): string | null {
-  if (ts.isPropertyAccessExpression(node)) return node.name.text;
-  if (ts.isElementAccessExpression(node)) {
-    const argument = node.argumentExpression;
-    if (argument && (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument))) {
-      return argument.text;
-    }
-  }
-  return null;
-}
-
 function isProcessEnv(expression: ts.Expression): boolean {
   const node = unwrapExpression(expression);
   return ts.isPropertyAccessExpression(node)
@@ -57,8 +46,8 @@ export function extractReferences(source: string, absoluteFile: string, root: st
   const seen = new Set<string>();
   const relativeFile = path.relative(root, absoluteFile).split(path.sep).join("/");
 
-  // Use TypeScript's binder to distinguish identifiers by lexical symbol.
-  // A text-based alias set would incorrectly treat shadowed variables as aliases.
+  // TypeScript's binder gives each lexical binding its own symbol, preventing
+  // shadowed identifiers from inheriting another declaration's constant value.
   const compilerOptions: ts.CompilerOptions = {
     allowJs: true,
     checkJs: false,
@@ -92,27 +81,84 @@ export function extractReferences(source: string, absoluteFile: string, root: st
     references.push({ name: "<dynamic>", file: relativeFile, line: line + 1, access: "dynamic" });
   }
 
+  function identifierSymbol(expression: ts.Expression): ts.Symbol | undefined {
+    const node = unwrapExpression(expression);
+    return ts.isIdentifier(node) ? checker.getSymbolAtLocation(node) : undefined;
+  }
+
+  function isConstVariable(symbol: ts.Symbol): ts.VariableDeclaration | undefined {
+    const declaration = symbol.valueDeclaration;
+    if (!declaration || !ts.isVariableDeclaration(declaration)) return undefined;
+    if (!ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
+    if (!ts.isVariableDeclarationList(declaration.parent)) return undefined;
+    return (declaration.parent.flags & ts.NodeFlags.Const) !== 0 ? declaration : undefined;
+  }
+
+  // Resolve only expressions whose complete string value is provable without
+  // executing user code. Unsupported expressions remain dynamic.
+  function staticStringValue(
+    expression: ts.Expression,
+    resolving: Set<ts.Symbol> = new Set()
+  ): string | null {
+    const node = unwrapExpression(expression);
+
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      return node.text;
+    }
+
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (!symbol || resolving.has(symbol)) return null;
+
+      const declaration = isConstVariable(symbol);
+      if (!declaration?.initializer) return null;
+
+      resolving.add(symbol);
+      const value = staticStringValue(declaration.initializer, resolving);
+      resolving.delete(symbol);
+      return value;
+    }
+
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = staticStringValue(node.left, resolving);
+      if (left === null) return null;
+
+      const right = staticStringValue(node.right, resolving);
+      return right === null ? null : left + right;
+    }
+
+    if (ts.isTemplateExpression(node)) {
+      let value = node.head.text;
+
+      for (const span of node.templateSpans) {
+        const substitution = staticStringValue(span.expression, resolving);
+        if (substitution === null) return null;
+
+        value += substitution + span.literal.text;
+      }
+
+      return value;
+    }
+
+    return null;
+  }
+
   function destructuredPropertyName(element: ts.BindingElement): string | null {
     const property = element.propertyName;
+
     if (property) {
       if (ts.isIdentifier(property) || ts.isStringLiteral(property) || ts.isNumericLiteral(property)) {
         return property.text;
       }
+
       if (ts.isComputedPropertyName(property)) {
-        const expression = property.expression;
-        if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) {
-          return expression.text;
-        }
+        return staticStringValue(property.expression);
       }
+
       return null;
     }
 
     return ts.isIdentifier(element.name) ? element.name.text : null;
-  }
-
-  function identifierSymbol(expression: ts.Expression): ts.Symbol | undefined {
-    const node = unwrapExpression(expression);
-    return ts.isIdentifier(node) ? checker.getSymbolAtLocation(node) : undefined;
   }
 
   const environmentAliases = new Set<ts.Symbol>();
@@ -126,16 +172,18 @@ export function extractReferences(source: string, absoluteFile: string, root: st
       && (node.parent.flags & ts.NodeFlags.Const) !== 0) {
       constDeclarations.push(node);
     }
+
     ts.forEachChild(node, collectConstDeclarations);
   }
 
   collectConstDeclarations(sourceFile);
 
-  // Resolve immutable aliases to a fixed point so chains such as
-  // const env = process.env; const config = env; work independent of order.
+  // Resolve immutable environment aliases to a fixed point.
   let aliasesChanged = true;
+
   while (aliasesChanged) {
     aliasesChanged = false;
+
     for (const declaration of constDeclarations) {
       const initializer = declaration.initializer;
       if (!initializer) continue;
@@ -148,6 +196,7 @@ export function extractReferences(source: string, absoluteFile: string, root: st
       }
 
       const declarationSymbol = checker.getSymbolAtLocation(declaration.name);
+
       if (declarationSymbol && !environmentAliases.has(declarationSymbol)) {
         environmentAliases.add(declarationSymbol);
         aliasesChanged = true;
@@ -155,18 +204,15 @@ export function extractReferences(source: string, absoluteFile: string, root: st
     }
   }
 
-  function isEnvironmentAlias(expression: ts.Expression): boolean {
+  function isEnvironmentObject(expression: ts.Expression): boolean {
+    if (isProcessEnv(expression) || isImportMetaEnv(expression)) return true;
+
     const symbol = identifierSymbol(expression);
     return symbol !== undefined && environmentAliases.has(symbol);
   }
 
-  function isEnvironmentObject(expression: ts.Expression): boolean {
-    return isProcessEnv(expression) || isImportMetaEnv(expression) || isEnvironmentAlias(expression);
-  }
-
   function visit(node: ts.Node): void {
-    // Handle direct and aliased destructuring. The source property is the
-    // environment-variable name, not the local binding name.
+    // Direct and aliased object destructuring.
     if (ts.isVariableDeclaration(node)
       && node.initializer
       && isEnvironmentObject(node.initializer)
@@ -176,8 +222,10 @@ export function extractReferences(source: string, absoluteFile: string, root: st
           addDynamic(element);
           continue;
         }
+
         const name = destructuredPropertyName(element);
-        if (name) add(name, element);
+
+        if (name !== null) add(name, element);
         else addDynamic(element);
       }
     }
@@ -185,8 +233,11 @@ export function extractReferences(source: string, absoluteFile: string, root: st
     if (ts.isPropertyAccessExpression(node) && isEnvironmentObject(node.expression)) {
       add(node.name.text, node);
     } else if (ts.isElementAccessExpression(node) && isEnvironmentObject(node.expression)) {
-      const name = propertyName(node);
-      if (name) add(name, node);
+      const name = node.argumentExpression
+        ? staticStringValue(node.argumentExpression)
+        : null;
+
+      if (name !== null) add(name, node);
       else addDynamic(node);
     }
 

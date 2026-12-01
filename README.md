@@ -2,7 +2,8 @@
 
 Static environment-variable consistency checks for JavaScript and TypeScript repositories.
 
-> Early MVP. The scanner supports static references through `process.env.NAME`, `process.env["NAME"]`, `import.meta.env.NAME`, and `import.meta.env["NAME"]`, plus direct object destructuring from `process.env` (including aliases and literal computed keys). Dynamic lookups are reported as unresolved. It does not yet track aliases of the `process.env` object, framework-specific configuration injection, or every runtime configuration source.
+> Early MVP. The scanner supports static references through `process.env.NAME`, `process.env["NAME"]`, `import.meta.env.NAME`, and `import.meta.env["NAME"]`. It also supports direct object destructuring, immutable environment-object aliases, and statically resolvable computed keys based on string literals, constant string identifiers, string concatenation, and template literals. Unresolved dynamic lookups are reported as dynamic. It does not cover every runtime configuration source or framework-specific injection mechanism.
+
 
 ## Requirements
 
@@ -38,13 +39,16 @@ npx env-auditor scan .
 
 The scanner reads source code and the example file. It does not read `.env` files or print environment values. It respects root and nested `.gitignore` files and always excludes common generated, dependency, and VCS directories. Findings include source file and line locations where available.
 
+
 ## Current limitations
 
 - JavaScript and TypeScript source extensions only.
-- Static `process.env` and `import.meta.env` member access, plus direct `process.env` object destructuring.
-- No dynamic-key resolution, `process.env` object alias tracking, Python, Go, Ruby, or framework-specific injection analysis yet.
+- Environment-object alias tracking is limited to immutable `const` aliases.
+- Computed-key resolution supports a conservative set of statically evaluable string expressions. Function calls, mutable variables, conditional expressions, and other unresolved expressions remain dynamic.
+- Framework-specific configuration injection and runtime configuration sources are not comprehensively analyzed.
 - An unused-variable warning is not proof that a variable is safe to delete.
 - `.gitignore` handling covers common Git ignore patterns; it is not a replacement for Git itself and should be tested against unusual escaped or deeply nested pattern combinations.
+
 
 ## Development status
 

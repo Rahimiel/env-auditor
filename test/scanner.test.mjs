@@ -7,7 +7,8 @@ import { compareConfiguration } from '../dist/analyzer/compare.js';
 
 const root = '/repo';
 
-test('extracts static process.env and import.meta.env references and flags dynamic access', () => {
+
+test('extracts static process.env and import.meta.env references and resolves constant keys', () => {
   const source = [
     'const a = process.env.DATABASE_URL;',
     'const b = process.env["API_KEY"];',
@@ -20,11 +21,13 @@ test('extracts static process.env and import.meta.env references and flags dynam
 
   assert.deepEqual(
     refs.filter(x => x.access === 'static').map(x => x.name),
-    ['DATABASE_URL', 'API_KEY', 'VITE_REGION']
+    ['DATABASE_URL', 'API_KEY', 'VITE_REGION', 'DYNAMIC']
   );
-  assert.equal(refs.filter(x => x.access === 'dynamic').length, 1);
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
   assert.equal(refs[0].file, 'src/index.ts');
 });
+
 
 test('extracts destructured process.env references using source property names', () => {
   const source = [
