@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { extractReferences } from '../dist/parsers/source-parser.js';
 import { parseDotenvKeys } from '../dist/parsers/dotenv-parser.js';
 import { compareConfiguration } from '../dist/analyzer/compare.js';
+import { formatTerminal } from '../dist/reporters/terminal.js';
 
 const root = '/repo';
 
@@ -165,4 +166,71 @@ test('discovers source files while respecting root and nested gitignore rules', 
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test('propagates dynamic-access uncertainty into unused-variable findings', () => {
+  const findings = compareConfiguration(['OLD_KEY'], [
+    {
+      name: '<dynamic>',
+      file: 'src/config.ts',
+      line: 8,
+      access: 'dynamic'
+    }
+  ]);
+
+  const finding = findings.find(x => x.code === 'ENV002');
+
+  assert.ok(finding);
+  assert.deepEqual(finding.uncertainty, {
+    code: 'DYNAMIC_ENV_ACCESS',
+    message: 'Unresolved dynamic environment access may reference this variable.',
+    locations: [
+      { file: 'src/config.ts', line: 8 }
+    ]
+  });
+});
+
+test('deduplicates dynamic-access uncertainty locations', () => {
+  const findings = compareConfiguration(['OLD_KEY'], [
+    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' },
+    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' },
+    { name: '<dynamic>', file: 'src/other.ts', line: 3, access: 'dynamic' }
+  ]);
+
+  const finding = findings.find(x => x.code === 'ENV002');
+
+  assert.deepEqual(finding?.uncertainty?.locations, [
+    { file: 'src/config.ts', line: 8 },
+    { file: 'src/other.ts', line: 3 }
+  ]);
+});
+
+test('does not attach dynamic uncertainty when all accesses are static', () => {
+  const findings = compareConfiguration(['OLD_KEY'], []);
+
+  const finding = findings.find(x => x.code === 'ENV002');
+
+  assert.ok(finding);
+  assert.equal(finding.uncertainty, undefined);
+});
+
+test('renders dynamic uncertainty and source locations in terminal output', () => {
+  const findings = compareConfiguration(['OLD_KEY'], [
+    { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' }
+  ]);
+
+  const output = formatTerminal({
+    root: '/repo',
+    sourceFilesScanned: 1,
+    exampleFile: '.env.example',
+    declaredVariables: ['OLD_KEY'],
+    references: [
+      { name: '<dynamic>', file: 'src/config.ts', line: 8, access: 'dynamic' }
+    ],
+    findings,
+    dynamicAccessCount: 1
+  });
+
+  assert.match(output, /Unresolved dynamic environment access/);
+  assert.match(output, /Dynamic access at src\/config\.ts:8/);
 });
