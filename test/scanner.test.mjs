@@ -308,3 +308,84 @@ test('renders normal clean output when there are no findings or dynamic accesses
   assert.match(output, /No configuration inconsistencies detected/);
   assert.doesNotMatch(output, /Unused-variable checks/);
 });
+
+test('resolves environment keys through immutable constant alias chains', () => {
+  const source = [
+    'const first = "API";',
+    'const second = first;',
+    'const third = second;',
+    'process.env[third];'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['API']
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
+});
+
+test('resolves environment keys through constant string concatenation', () => {
+  const source = [
+    'const prefix = "DATABASE";',
+    'const suffix = "_URL";',
+    'const key = prefix + suffix;',
+    'process.env[key];',
+    'process.env["API" + "_KEY"];'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['DATABASE_URL', 'API_KEY']
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
+});
+
+test('resolves environment keys through statically known template interpolation', () => {
+  const source = [
+    'const service = "DATABASE";',
+    'const key = `${service}_URL`;',
+    'process.env[key];',
+    'const region = "VITE";',
+    'process.env[`${region}_REGION`];'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    ['DATABASE_URL', 'VITE_REGION']
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
+});
+
+test('resolves statically known keys through supported TypeScript expression wrappers', () => {
+  const source = [
+    'process.env[(("PAREN_KEY"))];',
+    'process.env[("AS_KEY" as const)];',
+    'process.env[(<string>"ASSERTION_KEY")];',
+    'process.env[("NON_NULL_KEY"!)];',
+    'process.env[("SATISFIES_KEY" satisfies string)];'
+  ].join('\n');
+
+  const refs = extractReferences(source, '/repo/src/config.ts', root);
+
+  assert.deepEqual(
+    refs.filter(x => x.access === 'static').map(x => x.name),
+    [
+      'PAREN_KEY',
+      'AS_KEY',
+      'ASSERTION_KEY',
+      'NON_NULL_KEY',
+      'SATISFIES_KEY'
+    ]
+  );
+
+  assert.equal(refs.filter(x => x.access === 'dynamic').length, 0);
+});
