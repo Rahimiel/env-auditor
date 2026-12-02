@@ -4,6 +4,9 @@ import { extractReferences } from '../dist/parsers/source-parser.js';
 import { parseDotenvKeys } from '../dist/parsers/dotenv-parser.js';
 import { compareConfiguration } from '../dist/analyzer/compare.js';
 import { formatTerminal } from '../dist/reporters/terminal.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import process from 'node:process';
 
 const root = '/repo';
 
@@ -474,4 +477,41 @@ test('resolves computed destructuring keys through process and import meta envir
     refs.filter(x => x.access === 'dynamic').map(x => x.line),
     [8]
   );
+});
+
+const cliPath = fileURLToPath(
+  new URL('../dist/cli/index.js', import.meta.url)
+);
+
+test('rejects additional positional CLI arguments', () => {
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, 'scan', '.', 'unexpected'],
+    { encoding: 'utf8' }
+  );
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Unexpected positional argument: unexpected/);
+});
+
+test('rejects an option used as the --example value', () => {
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, 'scan', '.', '--example', '--json'],
+    { encoding: 'utf8' }
+  );
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--example requires a file path/);
+});
+
+test('rejects --example without a value', () => {
+  const result = spawnSync(
+    process.execPath,
+    [cliPath, 'scan', '.', '--example'],
+    { encoding: 'utf8' }
+  );
+
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--example requires a file path/);
 });

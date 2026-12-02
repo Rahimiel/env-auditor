@@ -77,7 +77,11 @@ async function main(): Promise<void> {
     else if (arg === "--fail-on-warning") failOnWarning = true;
     else if (arg === "--example") {
       const value = args[index + 1];
-      if (!value) throw new Error("--example requires a file path");
+
+      if (!value || value.startsWith("--")) {
+        throw new Error("--example requires a file path");
+      }
+
       example = value;
       index += 1;
     } else if (arg?.startsWith("--")) {
@@ -85,6 +89,8 @@ async function main(): Promise<void> {
     } else if (!rootAssigned && arg) {
       root = arg;
       rootAssigned = true;
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
     }
   }
 
